@@ -1,0 +1,79 @@
+name: Build Waves iOS Simulator ZIP for Appetize
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Waves_iOS_Appetize_Build_Source.zip'
+      - '.github/workflows/build-ios-appetize.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-simulator:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Check out source archive
+        uses: actions/checkout@v4
+
+      - name: Extract and validate project
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s Waves_iOS_Appetize_Build_Source.zip
+          mkdir -p "$RUNNER_TEMP/waves-source"
+          ditto -x -k Waves_iOS_Appetize_Build_Source.zip "$RUNNER_TEMP/waves-source"
+          PROJECT_DIR="$RUNNER_TEMP/waves-source/iOS_Xcode_Project"
+          test -d "$PROJECT_DIR/WavesDemo.xcodeproj"
+          test -f "$PROJECT_DIR/WavesDemo.xcodeproj/xcshareddata/xcschemes/WavesDemo.xcscheme"
+          test -f "$PROJECT_DIR/ContentView.swift"
+          test -f "$PROJECT_DIR/WavesDemoApp.swift"
+          test -f "$PROJECT_DIR/www/index.html"
+          SCREEN_COUNT="$(find "$PROJECT_DIR/www/screens" -maxdepth 1 -name '*.svg' | wc -l | tr -d ' ')"
+          echo "Found $SCREEN_COUNT original screen SVGs"
+          test "$SCREEN_COUNT" -eq 52
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Build iOS Simulator app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT_DIR/WavesDemo.xcodeproj" \
+            -scheme WavesDemo \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/waves-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verify simulator app and package for Appetize
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/waves-derived/Build/Products/Debug-iphonesimulator/WavesDemo.app"
+          test -d "$APP_PATH"
+          test -s "$APP_PATH/Info.plist"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          test -s "$APP_PATH/$EXECUTABLE"
+          echo "Verified executable: $EXECUTABLE"
+          echo "Bundle ID: $BUNDLE_ID"
+          mkdir -p "$GITHUB_WORKSPACE/appetize-output"
+          cd "$RUNNER_TEMP/waves-derived/Build/Products/Debug-iphonesimulator"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent WavesDemo.app "$GITHUB_WORKSPACE/appetize-output/WavesDemo-Appetize-iOS.zip"
+          unzip -t "$GITHUB_WORKSPACE/appetize-output/WavesDemo-Appetize-iOS.zip"
+          unzip -l "$GITHUB_WORKSPACE/appetize-output/WavesDemo-Appetize-iOS.zip" | grep -q 'WavesDemo.app/Info.plist'
+          test -s "$GITHUB_WORKSPACE/appetize-output/WavesDemo-Appetize-iOS.zip"
+          shasum -a 256 "$GITHUB_WORKSPACE/appetize-output/WavesDemo-Appetize-iOS.zip"
+
+      - name: Upload Appetize-ready iOS ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: WavesDemo-Appetize-iOS
+          path: appetize-output/WavesDemo-Appetize-iOS.zip
+          if-no-files-found: error
+          retention-days: 7
